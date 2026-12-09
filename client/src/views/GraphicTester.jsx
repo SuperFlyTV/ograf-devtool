@@ -22,45 +22,11 @@ import { getDefaultDataFromSchema } from 'ograf-form'
 import { TopBanner } from '../components/common/TopBanner.jsx'
 import { SafeAreaOverlay } from '../components/common/SafeAreaOverlay.jsx'
 import { FpsMeter } from '../components/common/FpsMeter.jsx'
+import { FakeInputsPanel } from '../components/FakeInputsPanel.jsx'
+import { BUNDLED_BACKGROUNDS } from '../lib/bundledBackgrounds.js'
+import { fakeWebcamManager, nativeEnumerateDevices, nativeGetUserMedia } from '../renderer/FakeWebcamManager.js'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import {
-	faArrowLeft,
-	faImage,
-	faFilm,
-	faVideo,
-	faCamera,
-	faRotateRight,
-} from '@fortawesome/free-solid-svg-icons'
-
-import backgroundFootball from '../../assets/backgrounds/football.jpg'
-import backgroundStadium from '../../assets/backgrounds/stadium-match.jpg'
-import backgroundNews from '../../assets/backgrounds/news-studio.jpg'
-import backgroundFireworks from '../../assets/backgrounds/fireworks.jpg'
-import backgroundStage from '../../assets/backgrounds/concert-stage.jpg'
-import backgroundDaytime from '../../assets/backgrounds/daytime-city.jpg'
-import backgroundNight from '../../assets/backgrounds/night-city.jpg'
-import backgroundInterview from '../../assets/backgrounds/interview.jpg'
-import backgroundSmpteBars from '../../assets/backgrounds/smpte-bars.svg'
-
-import loopBroadcastMotion from '../../assets/backgrounds/loop-broadcast-motion.mp4'
-import loopAnimation from '../../assets/backgrounds/loop-animation.mp4'
-import loopNature from '../../assets/backgrounds/loop-nature.mp4'
-
-const BUNDLED_BACKGROUNDS = [
-	{ src: backgroundNews, label: 'News Studio', category: 'News', mediaType: 'image' },
-	{ src: backgroundStadium, label: 'Sports Stadium', category: 'Sports', mediaType: 'image' },
-	{ src: backgroundFootball, label: 'Football Pitch', category: 'Sports', mediaType: 'image' },
-	{ src: backgroundDaytime, label: 'Daytime City (Light)', category: 'Light', mediaType: 'image' },
-	{ src: backgroundNight, label: 'Night Skyline (Dark)', category: 'Dark', mediaType: 'image' },
-	{ src: backgroundStage, label: 'Concert Stage (Colorful)', category: 'Colorful', mediaType: 'image' },
-	{ src: backgroundFireworks, label: 'Fireworks (Colorful)', category: 'Colorful', mediaType: 'image' },
-	{ src: backgroundInterview, label: 'TV Interview', category: 'Interview', mediaType: 'image' },
-	{ src: backgroundSmpteBars, label: 'SMPTE Color Bars', category: 'Test Pattern', mediaType: 'image' },
-
-	{ src: loopBroadcastMotion, label: 'Broadcast Motion Loop', category: 'Video', mediaType: 'video' },
-	{ src: loopAnimation, label: 'Animation Loop (Big Buck Bunny)', category: 'Video', mediaType: 'video' },
-	{ src: loopNature, label: 'Nature Live Loop', category: 'Video', mediaType: 'video' },
-]
+import { faArrowLeft, faImage, faFilm, faVideo, faCamera, faRotateRight } from '@fortawesome/free-solid-svg-icons'
 
 const BACKGROUND_STORAGE_KEY = 'graphicTester.background'
 function loadStoredBackground() {
@@ -258,11 +224,36 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 	}, [])
 
 	const [rendererInstance, setRendererInstance] = React.useState(null)
+	const [fakeInputsSnapshot, setFakeInputsSnapshot] = React.useState(() => fakeWebcamManager.getSnapshot())
+
+	React.useEffect(() => {
+		return fakeWebcamManager.subscribe((nextSnapshot) => {
+			setFakeInputsSnapshot(nextSnapshot)
+		})
+	}, [])
+
+	React.useLayoutEffect(() => {
+		fakeWebcamManager.configureContext({
+			graphic,
+			graphicManifest,
+			isRealtime: Boolean(settings.realtime),
+		})
+	}, [graphic, graphicManifest, settings.realtime])
+
+	React.useEffect(() => {
+		return () => {
+			rendererRef.current?.clearGraphic().catch(() => {})
+			fakeWebcamManager.clearContext()
+		}
+	}, [])
 
 	React.useLayoutEffect(() => {
 		if (!rendererRef.current) {
 			if (canvasRef.current) {
 				const r = new Renderer(canvasRef.current, { shadowDomMode: 'none' })
+				r.on('clearGraphicStart', () => {
+					fakeWebcamManager.onGraphicCleared()
+				})
 				rendererRef.current = r
 				rendererRef.current.setGraphic(graphic)
 				setRendererInstance(r)
@@ -370,6 +361,8 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 	const [customControllers, setCustomControllers] = React.useState([])
 	const [graphicReloadKey, setGraphicReloadKey] = React.useState(0)
 	const [realtimeData, setRealtimeData] = React.useState({})
+	const realtimeDataRef = React.useRef(realtimeData)
+	realtimeDataRef.current = realtimeData
 
 	const [isReloading, setIsReloading] = React.useState(false)
 	React.useEffect(() => {
@@ -391,77 +384,99 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 		return manifest
 	}, [graphic.path, graphic.manifestUrl])
 
-	const reloadGraphic = React.useCallback(async () => {
-		await rendererRef.current.clearGraphic()
-		setCustomControllers([])
-		issueTracker.clear()
-		const manifest = await reloadGraphicManifest()
+	const reloadGraphic = React.useCallback(
+		async ({ preserveRealtimeData = false } = {}) => {
+			await rendererRef.current.clearGraphic()
+			setCustomControllers([])
+			issueTracker.clear()
+			const manifest = await reloadGraphicManifest()
 
-		if (rendererRef.current) {
-			rendererRef.current.setGraphic({ ...graphic, manifest })
-		}
+			if (rendererRef.current) {
+				rendererRef.current.setGraphic({ ...graphic, manifest })
+			}
 
-		// Extract initialData from scheduleRef or manifest schema
-		const initialEv = scheduleRef.current.find(
-			(item) => item.action?.type === 'initialData' || (item.timestamp === 0 && item.action?.type === 'updateAction')
-		)
-		let initialData = initialEv?.action?.params?.data
-		if (!initialData && manifest?.schema) {
-			initialData = getDefaultDataFromSchema(manifest.schema)
-		}
-		if (!initialData) initialData = {}
+			let initialData
+			if (
+				preserveRealtimeData &&
+				settingsRef.current.realtime &&
+				realtimeDataRef.current &&
+				Object.keys(realtimeDataRef.current).length > 0
+			) {
+				initialData = realtimeDataRef.current
+			} else {
+				// Extract initialData from scheduleRef or manifest schema
+				const initialEv = scheduleRef.current.find(
+					(item) =>
+						item.action?.type === 'initialData' || (item.timestamp === 0 && item.action?.type === 'updateAction')
+				)
+				initialData = initialEv?.action?.params?.data
+				if (!initialData && manifest?.schema) {
+					initialData = getDefaultDataFromSchema(manifest.schema)
+				}
+				if (!initialData) initialData = {}
+			}
 
-		rendererRef.current.setData(initialData)
-		setRealtimeData(initialData)
-		const controllers = await rendererRef.current.loadGraphic(settingsRef.current, initialData).catch(issueTracker.addError)
-		setCustomControllers(controllers || rendererRef.current.getCustomControllers())
-		setGraphicReloadKey((k) => k + 1)
+			rendererRef.current.setData(initialData)
+			setRealtimeData(initialData)
+			const controllers = await rendererRef.current
+				.loadGraphic(settingsRef.current, initialData)
+				.catch(issueTracker.addError)
+			setCustomControllers(controllers || rendererRef.current.getCustomControllers())
+			setGraphicReloadKey((k) => k + 1)
 
-		setIsReloading(true)
-	}, [graphic, reloadGraphicManifest])
+			setIsReloading(true)
+		},
+		[graphic, reloadGraphicManifest]
+	)
 
 	const triggerReloadGraphicRef = React.useRef({})
-	const triggerReloadGraphic = React.useCallback(() => {
-		const timeSinceLastCall = Date.now() - (triggerReloadGraphicRef.current.lastCall || 0)
-		if (timeSinceLastCall < 10) return
-		triggerReloadGraphicRef.current.lastCall = Date.now()
+	const triggerReloadGraphic = React.useCallback(
+		(reloadOptions) => {
+			const timeSinceLastCall = Date.now() - (triggerReloadGraphicRef.current.lastCall || 0)
+			if (timeSinceLastCall < 10) return
+			triggerReloadGraphicRef.current.lastCall = Date.now()
 
-		if (triggerReloadGraphicRef.current.reloadInterval) clearTimeout(triggerReloadGraphicRef.current.reloadInterval)
+			if (triggerReloadGraphicRef.current.reloadInterval) clearTimeout(triggerReloadGraphicRef.current.reloadInterval)
 
-		reloadGraphic()
-			.then(async () => {
-				if (settingsRef.current.realtime) {
-					// let i = 0
-					// const actionsToRun = scheduleRef.current.filter((item) => item.action?.type !== 'initialData')
-					// for (const action of actionsToRun) {
-					// 	i++
-					// 	// If auto-reload is disabled, just execute all actions in 100ms intervals:
-					// 	const delay = triggerReloadGraphicRef.current.autoReloadEnable ? action.timestamp : i * 100
+			reloadGraphic(reloadOptions)
+				.then(async () => {
+					if (settingsRef.current.realtime) {
+						// let i = 0
+						// const actionsToRun = scheduleRef.current.filter((item) => item.action?.type !== 'initialData')
+						// for (const action of actionsToRun) {
+						// 	i++
+						// 	// If auto-reload is disabled, just execute all actions in 100ms intervals:
+						// 	const delay = triggerReloadGraphicRef.current.autoReloadEnable ? action.timestamp : i * 100
 
-					// 	setTimeout(() => {
-					// 		const actionType = action.action?.type || (action.invokeAction ? 'customAction' : null)
-					// 		const actionParams = action.action?.params || action.invokeAction || {}
-					// 		if (actionType && rendererRef.current) {
-					// 			rendererRef.current.invokeGraphicAction(actionType, actionParams).catch(issueTracker.addError)
-					// 		}
-					// 	}, delay)
-					// }
-					if (triggerReloadGraphicRef.current.activeAutoReload) {
-						triggerReloadGraphicRef.current.reloadInterval = setTimeout(() => {
-							triggerReloadGraphicRef.current.reloadInterval = 0
+						// 	setTimeout(() => {
+						// 		const actionType = action.action?.type || (action.invokeAction ? 'customAction' : null)
+						// 		const actionParams = action.action?.params || action.invokeAction || {}
+						// 		if (actionType && rendererRef.current) {
+						// 			rendererRef.current.invokeGraphicAction(actionType, actionParams).catch(issueTracker.addError)
+						// 		}
+						// 	}, delay)
+						// }
+						if (triggerReloadGraphicRef.current.activeAutoReload) {
+							triggerReloadGraphicRef.current.reloadInterval = setTimeout(() => {
+								triggerReloadGraphicRef.current.reloadInterval = 0
 
-							if (triggerReloadGraphicRef.current.activeAutoReload && triggerReloadGraphicRef.current.autoReloadEnable)
-								triggerReloadGraphic()
-						}, triggerReloadGraphicRef.current.duration)
+								if (
+									triggerReloadGraphicRef.current.activeAutoReload &&
+									triggerReloadGraphicRef.current.autoReloadEnable
+								)
+									triggerReloadGraphic()
+							}, triggerReloadGraphicRef.current.duration)
+						}
+					} else {
+						// non-realtime
+						await rendererRef.current.setActionsSchedule(scheduleRef.current).catch(issueTracker.addError)
+						rendererRef.current.gotoTime(playTimeRef.current).catch(issueTracker.addError)
 					}
-				} else {
-					// non-realtime
-					await rendererRef.current.setActionsSchedule(scheduleRef.current).catch(issueTracker.addError)
-					rendererRef.current.gotoTime(playTimeRef.current).catch(issueTracker.addError)
-				}
-			})
-			.catch(onError)
-	}, [reloadGraphic, onError])
+				})
+				.catch(onError)
+		},
+		[reloadGraphic, onError]
+	)
 
 	const isMountedRef = React.useRef(false)
 	const prevReloadSettingsRef = React.useRef({
@@ -630,7 +645,8 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 			} else {
 				const scheduleCopy = [...scheduleRef.current]
 				const initialIndex = scheduleCopy.findIndex(
-					(item) => item.action?.type === 'initialData' || (item.timestamp === 0 && item.action?.type === 'updateAction')
+					(item) =>
+						item.action?.type === 'initialData' || (item.timestamp === 0 && item.action?.type === 'updateAction')
 				)
 				if (initialIndex >= 0) {
 					scheduleCopy[initialIndex] = {
@@ -991,20 +1007,15 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 										) : background?.type === 'webcam' ? (
 											<WebcamBackground deviceId={background.deviceId} />
 										) : background?.type === 'asset' ? (
-											background.mediaType === 'video' || (typeof background.src === 'string' && background.src.match(/\.(mp4|webm|ogv)$/i)) ? (
-												<video
-													className="background-image"
-													src={background.src}
-													autoPlay
-													loop
-													muted
-													playsInline
-												/>
+											background.mediaType === 'video' ||
+											(typeof background.src === 'string' && background.src.match(/\.(mp4|webm|ogv)$/i)) ? (
+												<video className="background-image" src={background.src} autoPlay loop muted playsInline />
 											) : (
 												<img className="background-image" src={background.src} alt={background.label || 'background'} />
 											)
 										) : background?.type === 'local-file' && background.blob ? (
-											background.mediaType === 'video' || (background.key && background.key.match(/\.(mp4|webm|ogv)$/i)) ? (
+											background.mediaType === 'video' ||
+											(background.key && background.key.match(/\.(mp4|webm|ogv)$/i)) ? (
 												<video
 													className="background-image"
 													src={URL.createObjectURL(background.blob)}
@@ -1042,6 +1053,13 @@ function GraphicTesterInner({ graphic, graphicsFolderName, graphicsSource }) {
 									showFpsMeter={showFpsMeter}
 									toggleFpsMeter={toggleFpsMeter}
 									isRealtime={Boolean(settings.realtime)}
+									fakeInputsSnapshot={fakeInputsSnapshot}
+									onToggleFakeInputs={(nextEnabled) => {
+										fakeWebcamManager.setEnabled(nextEnabled)
+										if (settingsRef.current.realtime) {
+											triggerReloadGraphic({ preserveRealtimeData: true })
+										}
+									}}
 								/>
 							</div>
 						</div>
@@ -1068,20 +1086,53 @@ function GraphicTesterOptions({
 	showFpsMeter,
 	toggleFpsMeter,
 	isRealtime,
+	fakeInputsSnapshot,
+	onToggleFakeInputs,
 }) {
-	const [changeBackground, setChangeBackground] = React.useState(false)
+	const [openPanel, setOpenPanel] = React.useState(null) // 'background' | 'fake-inputs' | null
+
+	const hasUsedWebcam = Boolean(fakeInputsSnapshot?.config?.hasUsedWebcam)
+	const fakeInputsEnabled = Boolean(fakeInputsSnapshot?.config?.enabled)
+	const totalActiveFakeStreams = fakeInputsSnapshot?.totalActiveStreams || 0
+	const showFakeInputsOption = isRealtime && hasUsedWebcam
+
+	React.useEffect(() => {
+		if (!showFakeInputsOption && openPanel === 'fake-inputs') {
+			setOpenPanel(null)
+		}
+	}, [showFakeInputsOption, openPanel])
+
 	return (
 		<div className="d-flex align-items-center gap-2 flex-wrap">
 			<Button
-				variant={changeBackground ? 'primary' : 'outline-light'}
+				variant={openPanel === 'background' ? 'primary' : 'outline-light'}
 				size="sm"
 				onClick={() => {
-					setChangeBackground(!changeBackground)
+					setOpenPanel((prev) => (prev === 'background' ? null : 'background'))
 				}}
 			>
 				<FontAwesomeIcon icon={faImage} className="me-1" />
 				Background
 			</Button>
+
+			{showFakeInputsOption && (
+				<Button
+					variant={openPanel === 'fake-inputs' ? 'primary' : 'outline-light'}
+					size="sm"
+					onClick={() => {
+						setOpenPanel((prev) => (prev === 'fake-inputs' ? null : 'fake-inputs'))
+					}}
+					title="Configure placeholder/debug webcam streams for this OGraf component"
+				>
+					<FontAwesomeIcon icon={faVideo} className="me-1" />
+					Video Inputs
+					{fakeInputsEnabled && (
+						<span className="badge bg-success ms-1" style={{ fontSize: '0.64rem', verticalAlign: 'middle' }}>
+							ON{totalActiveFakeStreams > 0 ? ` (${totalActiveFakeStreams})` : ''}
+						</span>
+					)}
+				</Button>
+			)}
 
 			<Button
 				variant={showSafeArea ? 'info' : 'outline-light'}
@@ -1103,9 +1154,15 @@ function GraphicTesterOptions({
 				</Button>
 			)}
 
-			{changeBackground ? (
+			{openPanel === 'background' ? (
 				<div className="w-100 mt-2">
 					<GraphicTesterOptionsSetBackground background={background} setBackground={setBackground} />
+				</div>
+			) : null}
+
+			{openPanel === 'fake-inputs' && showFakeInputsOption ? (
+				<div className="w-100 mt-2">
+					<FakeInputsPanel snapshot={fakeInputsSnapshot} onToggleEnabled={onToggleFakeInputs} />
 				</div>
 			) : null}
 		</div>
@@ -1120,8 +1177,10 @@ function isBackgroundActive(bgItem, currentBackground) {
 	if (bgItem.type === 'none') return currentBackground.type === 'none'
 	if (bgItem.type === 'color') return currentBackground.type === 'color' && currentBackground.value === bgItem.value
 	if (bgItem.type === 'asset') return currentBackground.type === 'asset' && currentBackground.src === bgItem.src
-	if (bgItem.type === 'local-file') return currentBackground.type === 'local-file' && currentBackground.key === bgItem.key
-	if (bgItem.type === 'webcam') return currentBackground.type === 'webcam' && currentBackground.deviceId === bgItem.deviceId
+	if (bgItem.type === 'local-file')
+		return currentBackground.type === 'local-file' && currentBackground.key === bgItem.key
+	if (bgItem.type === 'webcam')
+		return currentBackground.type === 'webcam' && currentBackground.deviceId === bgItem.deviceId
 	return false
 }
 
@@ -1188,10 +1247,10 @@ function GraphicTesterOptionsSetBackground({ background, setBackground }) {
 		setIsLoadingWebcams(true)
 		try {
 			// Request permission first, since device labels are otherwise blank:
-			const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+			const stream = await nativeGetUserMedia({ video: true })
 			stream.getTracks().forEach((track) => track.stop())
 
-			const devices = await navigator.mediaDevices.enumerateDevices()
+			const devices = await nativeEnumerateDevices()
 			setWebcams(devices.filter((device) => device.kind === 'videoinput'))
 		} catch (err) {
 			console.error(err)
@@ -1247,7 +1306,9 @@ function GraphicTesterOptionsSetBackground({ background, setBackground }) {
 							<div className="thumbnail-label">Checkerboard</div>
 						</div>
 						<div
-							className={`thumbnail ${isBackgroundActive({ type: 'color', value: 'white' }, background) ? 'active' : ''}`}
+							className={`thumbnail ${
+								isBackgroundActive({ type: 'color', value: 'white' }, background) ? 'active' : ''
+							}`}
 							title="Solid White background"
 							onClick={() => setBackground({ type: 'color', value: 'white', label: 'Solid White' })}
 						>
@@ -1255,7 +1316,9 @@ function GraphicTesterOptionsSetBackground({ background, setBackground }) {
 							<div className="thumbnail-label">Solid White</div>
 						</div>
 						<div
-							className={`thumbnail ${isBackgroundActive({ type: 'color', value: 'black' }, background) ? 'active' : ''}`}
+							className={`thumbnail ${
+								isBackgroundActive({ type: 'color', value: 'black' }, background) ? 'active' : ''
+							}`}
 							title="Solid Black background"
 							onClick={() => setBackground({ type: 'color', value: 'black', label: 'Solid Black' })}
 						>
@@ -1427,8 +1490,7 @@ function WebcamBackground({ deviceId }) {
 		let stream = null
 		let cancelled = false
 
-		navigator.mediaDevices
-			.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
+		nativeGetUserMedia({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
 			.then((s) => {
 				if (cancelled) {
 					s.getTracks().forEach((track) => track.stop())

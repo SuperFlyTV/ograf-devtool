@@ -136,7 +136,15 @@
 		box-shadow: var(--app-card-shadow);
 		position: sticky;
 		top: 1rem;
+		max-height: calc(100dvh - 5.5rem);
+		overflow-y: auto;
 		transition: background-color 0.2s ease, border-color 0.2s ease;
+
+		@media (max-width: 1200px) {
+			position: static;
+			max-height: none;
+			overflow-y: visible;
+		}
 	}
 }
 
@@ -294,6 +302,48 @@
 		border-color: var(--app-input-border);
 		color: var(--app-text-muted);
 		font-size: 0.82rem;
+	}
+
+	.btn-outline-light,
+	.btn-outline-secondary {
+		background: var(--app-btn-secondary-bg);
+		border-color: var(--app-btn-secondary-border);
+		color: var(--app-btn-secondary-color);
+
+		&:hover:not(:disabled),
+		&:focus-visible:not(:disabled) {
+			background: var(--app-surface-hover);
+			border-color: var(--app-card-border-hover);
+			color: var(--app-text-main);
+		}
+
+		&:active:not(:disabled),
+		&.active {
+			background: var(--app-surface-hover);
+			border-color: var(--app-accent-blue);
+			color: var(--app-text-main);
+		}
+
+		&:disabled,
+		&.disabled {
+			opacity: 0.5;
+			color: var(--app-text-muted);
+			background: var(--app-surface-subtle);
+			border-color: var(--app-card-border);
+		}
+	}
+
+	.graphic-tester-render-options {
+		.btn-group .btn-primary {
+			background: var(--app-accent-blue);
+			border-color: var(--app-accent-blue);
+			color: #ffffff;
+
+			&:hover:not(:disabled) {
+				filter: brightness(1.08);
+				color: #ffffff;
+			}
+		}
 	}
 }
 
@@ -985,5 +1035,66 @@
 		transition: border-color 0.2s ease;
 	}
 }
+
+/* ── Fake Webcam Inputs Panel ───────────────────────────────────────────── */
+.fake-inputs-panel {
+	background: var(--app-surface-subtle);
+	border: 1px solid var(--app-card-border);
+
+	.fake-camera-tab {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.15rem;
+		min-width: 150px;
+		max-width: 240px;
+		padding: 0.45rem 0.7rem;
+		border-radius: 6px;
+		background: var(--app-card-bg);
+		border: 1px solid var(--app-card-border);
+		cursor: pointer;
+		user-select: none;
+		transition: border-color 0.15s ease, background-color 0.15s ease;
+
+		&:hover {
+			border-color: var(--app-card-border-hover);
+			background: var(--app-surface-hover);
+		}
+
+		&.selected {
+			border-color: var(--app-accent-blue);
+			background: var(--app-accent-blue-subtle);
+		}
+
+		.fake-cam-status-badge {
+			font-size: 0.64rem;
+			font-weight: 600;
+			padding: 0.18em 0.45em;
+		}
+
+		.fake-cam-source-summary {
+			font-size: 0.72rem;
+			line-height: 1.25;
+		}
+
+		.btn-remove-fake-cam {
+			margin-left: auto;
+			background: transparent;
+			border: none;
+			color: var(--app-text-muted);
+			padding: 0 0.2rem;
+			font-size: 0.75rem;
+			line-height: 1;
+			border-radius: 4px;
+			transition: color 0.15s ease, background-color 0.15s ease;
+
+			&:hover {
+				color: #ef4444;
+				background: rgba(239, 68, 68, 0.14);
+			}
+		}
+	}
+}
+
 
 
